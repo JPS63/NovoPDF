@@ -1,4 +1,4 @@
-NovoPDF 1.7.0 para macOS
+NovoPDF 1.7.1 para macOS
 =========================
 
 REQUISITOS
@@ -45,6 +45,10 @@ DIFERENCIAS CON LA VERSIÓN DE WINDOWS
   - Impresora NovoPDF: en Ayuda («?») > «Impresora NovoPDF» > «Activar». Después, en el cuadro
     de impresión de cualquier programa, menú «PDF» (abajo a la izquierda) > «Abrir en NovoPDF».
   - «Despertar la impresora» al imprimir es solo para Windows (en el Mac lo hace el sistema).
+
+NOVEDADES 1.7.1
+  - Al guardar un PDF protegido se conservan sus contraseñas de apertura y de permisos, se haya
+    abierto con una o con la otra (antes, abierto con la de permisos, perdía la de apertura).
 
 NOVEDADES 1.7.0
   - Comentarios (pestaña «Comentar»): notas, cuadros de texto y «Resaltar y comentar», con

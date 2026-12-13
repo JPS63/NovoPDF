@@ -1,4 +1,4 @@
-NovoPDF 1.7.0 - Aplicación portable para trabajar con documentos PDF
+NovoPDF 1.7.1 - Aplicación portable para trabajar con documentos PDF
 ==================================================================
 
 CÓMO EMPEZAR
@@ -106,6 +106,13 @@ CONTENIDO DE LA CARPETA
   runtime\ ............ Python 3.12 y bibliotecas (PySide6/Qt, PyMuPDF, pyHanko, Pillow, pywin32)
   recursos\tessdata ... datos de idioma del OCR (Tesseract)
   datos\ .............. configuración y registro de errores (se crea al usar)
+
+NOVEDADES 1.7.1
+  - Contraseñas: al guardar un PDF protegido se conservan su contraseña de
+    apertura, su contraseña de permisos y sus permisos, se haya abierto con
+    una o con la otra. Antes, si se abría con la de permisos, al guardar se
+    perdía la de apertura. Si se cambia la protección con «Contraseña», se
+    aplica la nueva como siempre.
 
 NOVEDADES 1.7.0
   - Comentarios (pestaña «Comentar»): notas adhesivas, cuadros de texto sobre
