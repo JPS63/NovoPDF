@@ -256,8 +256,14 @@ class ProtectDialog(Dialog):
                          "lock", ok_text="Aplicar")
         self.result_prot = None
         self.open_chk = QCheckBox("Pedir una contraseña para abrir el documento")
-        self.open_chk.setChecked(bool(prot.user_pw) if prot.enabled else True)
+        self.open_chk.setChecked(bool(prot.user_pw or prot.user_pw_unknown) if prot.enabled else True)
         self.body.addWidget(self.open_chk)
+        if prot.user_pw_unknown:
+            note = QLabel("Abriste el documento con la contraseña de permisos y no se puede saber "
+                          "la de apertura. Si cambias la protección, escribe aquí la contraseña de apertura.")
+            note.setObjectName("Muted")
+            note.setWordWrap(True)
+            self.body.addWidget(note)
         g = QGridLayout()
         g.setContentsMargins(24, 0, 0, 0)
         w1, self.pw1 = password_field("Contraseña")

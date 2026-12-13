@@ -45,6 +45,11 @@ class Protection:
     allow_copy: bool = True
     allow_modify: bool = True
     allow_annotate: bool = True
+    # True mientras no se cambie la protección del documento abierto: al guardar se
+    # reutiliza el cifrado original (mismas contraseñas de apertura y de permisos,
+    # mismos permisos), aunque solo se conozca una de las dos contraseñas.
+    keep_original: bool = False
+    user_pw_unknown: bool = False  # se abrió con la de permisos y no se pudo averiguar la de apertura
 
     def permissions(self) -> int:
         p = pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_FORM
@@ -102,9 +107,15 @@ class PdfDocument:
                 raise PasswordRequired("wrong")
             # 2 = usuario, 4 = propietario, 6 = ambas iguales
             prot.enabled = True
-            prot.user_pw = password
+            prot.keep_original = True
+            if rc & 2:
+                prot.user_pw = password
             if rc & 4:
                 prot.owner_pw = password
+            if not rc & 2:
+                # Abierto con la contraseña de permisos: la de apertura es otra.
+                prot.user_pw = recover_user_password(data, password) or ""
+                prot.user_pw_unknown = not prot.user_pw
             perms = src.permissions
             prot.allow_print = bool(perms & pymupdf.PDF_PERM_PRINT)
             prot.allow_copy = bool(perms & pymupdf.PDF_PERM_COPY)
@@ -116,6 +127,8 @@ class PdfDocument:
             form_allowed = bool(rc & 4) or bool(perms & (pymupdf.PDF_PERM_FORM | pymupdf.PDF_PERM_ANNOTATE))
         elif (src.metadata or {}).get("encryption"):
             # Solo tiene contraseña de propietario (restricciones del autor).
+            # Se conservan al guardar salvo que se cambie la protección.
+            prot.keep_original = True
             perms = src.permissions
             restricted = not (perms & pymupdf.PDF_PERM_MODIFY)
             print_allowed = bool(perms & pymupdf.PDF_PERM_PRINT)
@@ -283,6 +296,13 @@ class PdfDocument:
             except Exception:
                 pass
         p = self.protection
+        if p.keep_original and self.source_bytes is not None:
+            out = reencrypt_like(plain, self.source_bytes, self.source_password)
+            if out is not None:
+                return out
+            if p.user_pw_unknown:
+                raise ValueError("No se puede conservar la contraseña de apertura de este documento. "
+                                 "Ponle una nueva con «Contraseña» antes de guardar.")
         if p.enabled and (p.user_pw or p.owner_pw):
             return encrypt_bytes(plain, p)
         return plain
@@ -400,6 +420,107 @@ def encrypt_bytes(plain: bytes, p: Protection) -> bytes:
     out = io.BytesIO()
     w.write(out)
     return out.getvalue()
+
+
+def reencrypt_like(plain: bytes, source: bytes, password: str | None) -> bytes | None:
+    """Cifra ``plain`` con el mismo cifrado que ``source`` (mismo diccionario /Encrypt,
+    misma clave y mismo /ID): conserva la contraseña de apertura, la de permisos y los
+    permisos originales aunque solo se conozca una de las dos contraseñas.
+    Devuelve None si ``source`` no está cifrado o no se puede reutilizar su cifrado."""
+    from pyhanko.pdf_utils.crypt import AuthStatus
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    from pyhanko.pdf_utils.writer import copy_into_new_writer
+    try:
+        r = PdfFileReader(io.BytesIO(source), strict=False)
+        if not r.encrypted:
+            return None
+        res = r.decrypt((password or "").encode("utf-8"))
+        if res.status == AuthStatus.FAILED:
+            return None
+        doc_id = r.trailer_view.get("/ID")
+        w = copy_into_new_writer(PdfFileReader(io.BytesIO(plain), strict=False))
+        if doc_id is not None:
+            w._document_id = doc_id          # la clave de RC4/AES-128 depende del /ID
+        w._assign_security_handler(r.security_handler)
+        out = io.BytesIO()
+        w.write(out)
+        data = out.getvalue()
+    except Exception:
+        return None
+    # Comprobación: el resultado se abre con la misma contraseña y con el mismo resultado.
+    try:
+        chk = pymupdf.open(stream=data, filetype="pdf")
+        a = pymupdf.open(stream=source, filetype="pdf")
+        ok = chk.authenticate(password or "") == a.authenticate(password or "") and chk.page_count > 0
+        chk.close()
+        a.close()
+    except Exception:
+        ok = False
+    return data if ok else None
+
+
+_PAD = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
+
+
+def _rc4(key: bytes, data: bytes) -> bytes:
+    s = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) % 256
+        s[i], s[j] = s[j], s[i]
+    i = j = 0
+    out = bytearray()
+    for b in data:
+        i = (i + 1) % 256
+        j = (j + s[i]) % 256
+        s[i], s[j] = s[j], s[i]
+        out.append(b ^ s[(s[i] + s[j]) % 256])
+    return bytes(out)
+
+
+def recover_user_password(data: bytes, owner_pw: str) -> str | None:
+    """Averigua la contraseña de apertura a partir de la de permisos (cifrados RC4 y
+    AES-128, revisiones 2 a 4 del estándar PDF). Con AES-256 no es posible: devuelve None."""
+    import hashlib
+    from pyhanko.pdf_utils.reader import PdfFileReader
+    try:
+        enc = PdfFileReader(io.BytesIO(data), strict=False).trailer_view["/Encrypt"]
+        R = int(enc["/R"])
+        if R > 4:
+            return None
+        n = 5 if R == 2 else int(enc.get("/Length", 128)) // 8
+        O = bytes(enc["/O"])[:32]
+    except Exception:
+        return None
+    for codec in ("latin-1", "utf-8"):
+        try:
+            pw = owner_pw.encode(codec)[:32]
+        except UnicodeEncodeError:
+            continue
+        key = hashlib.md5(pw + _PAD[:32 - len(pw)]).digest()
+        if R >= 3:
+            for _ in range(50):
+                key = hashlib.md5(key[:n]).digest()
+        key = key[:n]
+        if R == 2:
+            padded = _rc4(key, O)
+        else:
+            padded = O
+            for i in range(19, -1, -1):
+                padded = _rc4(bytes(b ^ i for b in key), padded)
+        k = next((k for k in range(33) if padded[k:] == _PAD[:32 - k]), None)
+        if k is None:
+            continue
+        cand = padded[:k].decode(codec, errors="replace")
+        try:
+            chk = pymupdf.open(stream=data, filetype="pdf")
+            ok = bool(chk.authenticate(cand) & 2)
+            chk.close()
+        except Exception:
+            ok = False
+        if ok:
+            return cand
+    return None
 
 
 def _append_images(doc: pymupdf.Document, paths: list[str], at: int):
